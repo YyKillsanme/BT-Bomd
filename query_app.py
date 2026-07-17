@@ -1,4 +1,5 @@
 import fnmatch
+import logging
 import os
 import re
 import sys
@@ -7,6 +8,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 BASE_DIR = Path(__file__).resolve().parent
+
+logger = logging.getLogger(__name__)
 
 SLOT_NAMES = {
     0: "头盔",
@@ -190,7 +193,8 @@ def _find_tab_by_headers(folder: Path, required: set):
                 headers = {h.strip() for h in header.split("\t")}
                 if required.issubset(headers):
                     return p
-        except Exception:
+        except OSError as exc:
+            logger.warning("读取表头失败，跳过文件 %s: %s", p, exc)
             continue
     return None
 
@@ -208,7 +212,8 @@ def _find_tab_by_content(folder: Path, config_type: str):
     for p in folder.rglob("*.tab"):
         try:
             rows = _parse_tab_file(_read_text(p))
-        except Exception:
+        except (OSError, ValueError) as exc:
+            logger.warning("解析表内容失败，跳过文件 %s: %s", p, exc)
             continue
         if not rows:
             continue
@@ -265,18 +270,22 @@ def load_from_tab_folder(folder: Path):
             continue
         try:
             item_id = int(entry.get("TemplateId") or 0)
-        except Exception:
+        except (TypeError, ValueError):
+            logger.warning("无法解析魂石 TemplateId: %r", entry.get("TemplateId"))
             item_id = 0
         if not item_id:
             continue
         level_group = infer_level_group(str(entry.get("Name", "")))
         slot_list = []
         for slot_id, slot_key in SLOT_KEYS.items():
+            value = entry.get(slot_key, 0)
             try:
-                value = entry.get(slot_key, 0)
                 if value and int(value) > 0:
                     slot_list.append(slot_id)
-            except Exception:
+            except (TypeError, ValueError):
+                logger.warning(
+                    "魂石 %s 的部位字段 %s 值无法解析: %r", item_id, slot_key, value
+                )
                 continue
         soulstones[item_id] = {
             "id": item_id,
@@ -296,7 +305,8 @@ def load_from_tab_folder(folder: Path):
             continue
         try:
             item_id = int(entry.get("TemplateId") or 0)
-        except Exception:
+        except (TypeError, ValueError):
+            logger.warning("无法解析星魂 TemplateId: %r", entry.get("TemplateId"))
             item_id = 0
         if not item_id:
             continue
@@ -324,11 +334,13 @@ def load_from_tab_folder(folder: Path):
             continue
         try:
             stone_type = int(entry.get("StoneType") or 0)
-        except Exception:
+        except (TypeError, ValueError):
+            logger.warning("无法解析星蕴 StoneType: %r", entry.get("StoneType"))
             stone_type = 0
         try:
             equip_pos = int(entry.get("EquipPos") or 0)
-        except Exception:
+        except (TypeError, ValueError):
+            logger.warning("无法解析星蕴 EquipPos: %r", entry.get("EquipPos"))
             equip_pos = 0
         xingyun_rules.append({
             "stone_type": stone_type,
@@ -505,11 +517,12 @@ def load_data(config_files: dict = None):
     ]
 
     if extension_path.exists():
+        import json
         try:
-            import json
             with extension_path.open("r", encoding="utf-8") as handle:
                 extensions = json.load(handle)
-        except Exception:
+        except (OSError, ValueError) as exc:
+            logger.warning("扩展信息文件 %s 读取失败，将忽略: %s", extension_path, exc)
             extensions = {}
 
     for item in soulstones.values():
@@ -767,6 +780,11 @@ class QueryApp(tk.Tk):
         try:
             tab_data = load_from_tab_folder(selected)
         except Exception:
+            logger.exception("从 .tab 目录加载配置失败: %s", selected)
+            messagebox.showwarning(
+                "加载 .tab 配置失败",
+                f"从目录 {selected} 加载 .tab 配置时出错，将尝试按 Lua/Tab 文件识别。详情见日志。",
+            )
             tab_data = None
 
         if tab_data and (tab_data.get("soulstones") or tab_data.get("star_souls") or tab_data.get("xingyun_rules")):
@@ -875,12 +893,21 @@ class QueryApp(tk.Tk):
             slot_id = SLOT_NAME_TO_ID.get(slot_name, 0)
         if mode in {"item", "star"}:
             query = self.query_var.get()
-        report = build_report(self.data, mode, slot_id=slot_id, query=query)
+        try:
+            report = build_report(self.data, mode, slot_id=slot_id, query=query)
+        except Exception as exc:
+            logger.exception("查询执行失败 (mode=%s, slot_id=%s, query=%r)", mode, slot_id, query)
+            messagebox.showerror("查询失败", f"执行查询时出错：{exc}")
+            return
         self.result_text.delete("1.0", tk.END)
         self.result_text.insert(tk.END, report)
 
 
 def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
     app = QueryApp()
     app.mainloop()
 

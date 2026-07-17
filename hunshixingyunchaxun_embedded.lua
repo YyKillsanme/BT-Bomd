@@ -57,31 +57,34 @@ local function LoadEmbeddedConfig()
     local function dofile_safe(szPath)
         local file = io.open(szPath, "r")
         if not file then
+            print("警告：无法打开配置文件 " .. szPath)
             return nil
         end
         local content = file:read("*a")
         file:close()
         -- 配置文件仅为纯数据表，使用空白沙箱环境加载，
         -- 避免被篡改的配置文件执行任意代码（如 os.execute / io）。
-        local fn
+        local fn, szLoadErr
         if loadstring then
             -- Lua 5.1 / LuaJIT：编译后用 setfenv 限制环境
-            fn = loadstring(content, szPath)
+            fn, szLoadErr = loadstring(content, szPath)
             if fn and setfenv then
                 setfenv(fn, {})
             end
         elseif load then
             -- Lua 5.2+：指定文本模式与空环境
-            fn = load(content, szPath, "t", {})
+            fn, szLoadErr = load(content, szPath, "t", {})
         end
         if not fn then
+            print("警告：解析配置文件失败 " .. szPath .. "：" .. tostring(szLoadErr))
             return nil
         end
-        local ok, result = pcall(fn)
-        if not ok then
+        local bOk, tbResult = pcall(fn)
+        if not bOk then
+            print("警告：执行配置文件出错 " .. szPath .. "：" .. tostring(tbResult))
             return nil
         end
-        return result
+        return tbResult
     end
 
     tbStoneConfig = dofile_safe(CONFIG_OUTPUT_PATH .. "config_stone.lua")
