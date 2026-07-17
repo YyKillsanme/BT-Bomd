@@ -57,15 +57,22 @@ local function LoadEmbeddedConfig()
     local function dofile_safe(szPath)
         local file = io.open(szPath, "r")
         if not file then
+            print("警告：无法打开配置文件 " .. szPath)
             return nil
         end
         local content = file:read("*a")
         file:close()
-        local fn = loadstring(content)
-        if fn then
-            return fn()
+        local fn, szLoadErr = loadstring(content)
+        if not fn then
+            print("警告：解析配置文件失败 " .. szPath .. "：" .. tostring(szLoadErr))
+            return nil
         end
-        return nil
+        local bOk, tbResult = pcall(fn)
+        if not bOk then
+            print("警告：执行配置文件出错 " .. szPath .. "：" .. tostring(tbResult))
+            return nil
+        end
+        return tbResult
     end
 
     tbStoneConfig = dofile_safe(CONFIG_OUTPUT_PATH .. "config_stone.lua")
