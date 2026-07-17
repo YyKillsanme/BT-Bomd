@@ -2,7 +2,26 @@
 -- 将tab文件转换为Lua数据表
 
 local CONFIG_PATH = "g:\\FT-product\\Setting\\Item\\Other\\"
-local OUTPUT_PATH = ".\\"
+-- 输出目录，留空表示当前工作目录（跨平台，避免 Windows 反斜杠导致其他系统无法定位）
+local OUTPUT_PATH = ""
+
+-- 按制表符切分一行，保留空字段（含末尾空字段）
+local function SplitByTab(szLine)
+    -- 去除行尾的回车符（兼容 Windows 的 \r\n 换行）
+    szLine = string.gsub(szLine, "\r$", "")
+    local tbFields = {}
+    local nStart = 1
+    while true do
+        local nPos = string.find(szLine, "\t", nStart, true)
+        if not nPos then
+            table.insert(tbFields, string.sub(szLine, nStart))
+            break
+        end
+        table.insert(tbFields, string.sub(szLine, nStart, nPos - 1))
+        nStart = nPos + 1
+    end
+    return tbFields
+end
 
 -- 读取tab文件
 local function ReadTabFile(szFilePath)
@@ -18,22 +37,14 @@ local function ReadTabFile(szFilePath)
         return nil
     end
 
-    -- 解析表头
-    local tbHeaders = {}
-    for szCol in string.gmatch(szHeader, "[^\t]+") do
-        table.insert(tbHeaders, szCol)
-    end
+    -- 解析表头（保留空字段以保证列对齐）
+    local tbHeaders = SplitByTab(szHeader)
 
     -- 读取数据行
     local tbResult = {}
     for szLine in file:lines() do
         if szLine and szLine ~= "" then
-            local tbValues = {}
-            local nIndex = 1
-            for szValue in string.gmatch(szLine, "[^\t]+") do
-                tbValues[nIndex] = szValue
-                nIndex = nIndex + 1
-            end
+            local tbValues = SplitByTab(szLine)
 
             local tbRow = {}
             for i, szCol in ipairs(tbHeaders) do

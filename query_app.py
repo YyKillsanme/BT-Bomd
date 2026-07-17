@@ -330,14 +330,16 @@ def load_from_tab_folder(folder: Path):
             equip_pos = int(entry.get("EquipPos") or 0)
         except Exception:
             equip_pos = 0
+        try:
+            group = int(entry.get("Group") or 0)
+        except (TypeError, ValueError):
+            group = 0
         xingyun_rules.append({
             "stone_type": stone_type,
+            "group": group,
             "equip_pos": equip_pos,
             "equip_name": SLOT_NAMES.get(equip_pos, "未知"),
-            "materials": [
-                {"count": 1, "item_id": entry.get("Material1", "")},
-                {"count": 1, "item_id": entry.get("Material2", "")},
-            ],
+            "materials": _build_xingyun_materials(entry),
             "options": [
                 entry.get("MaterialOpt1"),
                 entry.get("MaterialOpt2"),
@@ -439,8 +441,11 @@ def load_data(config_files: dict = None):
         slot_list = []
         for slot_id, slot_key in SLOT_KEYS.items():
             value = entry.get(slot_key, 0)
-            if value and int(value) > 0:
-                slot_list.append(slot_id)
+            try:
+                if value and int(value) > 0:
+                    slot_list.append(slot_id)
+            except (TypeError, ValueError):
+                continue
         soulstones[item_id] = {
             "id": item_id,
             "name": entry.get("Name") or f"魂石{item_id}",
@@ -484,12 +489,10 @@ def load_data(config_files: dict = None):
             continue
         xingyun_rules.append({
             "stone_type": entry.get("StoneType", 0),
+            "group": entry.get("Group", 0),
             "equip_pos": entry.get("EquipPos", 0),
             "equip_name": SLOT_NAMES.get(entry.get("EquipPos", 0), "未知"),
-            "materials": [
-                {"count": 1, "item_id": entry.get("Material1", "")},
-                {"count": 1, "item_id": entry.get("Material2", "")},
-            ],
+            "materials": _build_xingyun_materials(entry),
             "options": [
                 entry.get("MaterialOpt1"),
                 entry.get("MaterialOpt2"),
@@ -547,16 +550,33 @@ def parse_material(material: str):
     return int(match.group(1)), int(match.group(2))
 
 
+def _build_xingyun_materials(entry: dict):
+    """解析星蕴必需材料（Material1/Material2 为 "数量|道具ID" 格式）。"""
+    materials = []
+    for key in ["Material1", "Material2"]:
+        value = entry.get(key, "")
+        if not value:
+            continue
+        count, item_id = parse_material(value)
+        if count is None or item_id is None:
+            continue
+        materials.append({
+            "count": count,
+            "item_id": item_id,
+            "display": f"x{count} 道具ID:{item_id}",
+        })
+    return materials
+
+
 def _item_matches_search(item: dict, lowered: str) -> bool:
     if lowered in str(item.get("name", "")).lower():
         return True
     if lowered == str(item.get("id", "")).lower():
         return True
     raw = item.get("raw") or {}
-    for key, value in raw.items():
-        if lowered in str(key).lower():
-            return True
-        if isinstance(value, str) and lowered in value.lower():
+    for value in raw.values():
+        # 仅匹配字段值，不匹配列名，避免 "material" 之类的列名命中所有条目
+        if isinstance(value, str) and value and lowered in value.lower():
             return True
         if isinstance(value, (int, float)) and lowered == str(value):
             return True
@@ -578,8 +598,11 @@ def _resolve_material_name(data: dict, item_id):
 def query_by_slot(data, slot_id: int, level_group: str = "全部"):
     results = []
     for item in data["soulstones"].values():
-        if slot_id in item["slots"]:
-            results.append(item)
+        if slot_id not in item["slots"]:
+            continue
+        if level_group and level_group != "全部" and item.get("level_group") != level_group:
+            continue
+        results.append(item)
     return sorted(results, key=lambda item: item["id"])
 
 
@@ -619,7 +642,7 @@ def query_xingyun_rules(data, slot_id: int):
     for rule in data["xingyun_rules"]:
         if rule["equip_pos"] == slot_id:
             results.append(rule)
-    return results
+    return sorted(results, key=lambda rule: rule.get("group") or 0)
 
 
 def format_item_summary(item: dict):
@@ -635,10 +658,12 @@ def build_report(data, mode: str, slot_id=None, query=None, level_group="全部"
     if mode == "slot":
         if slot_id is None:
             return "请选择装备部位"
-        items = query_by_slot(data, slot_id)
+        items = query_by_slot(data, slot_id, level_group)
         if not items:
-            return f"{SLOT_NAMES.get(slot_id, '未知部位')} 暂无可镶嵌魂石"
-        lines = [f"{SLOT_NAMES.get(slot_id, '未知部位')} 可镶嵌魂石："]
+            suffix = "" if level_group in (None, "", "全部") else f"（{level_group}）"
+            return f"{SLOT_NAMES.get(slot_id, '未知部位')}{suffix} 暂无可镶嵌魂石"
+        title_suffix = "" if level_group in (None, "", "全部") else f"（{level_group}）"
+        lines = [f"{SLOT_NAMES.get(slot_id, '未知部位')}{title_suffix} 可镶嵌魂石："]
         for item in items:
             lines.append(f"- {format_item_summary(item)}")
         return "\n".join(lines)
@@ -706,12 +731,15 @@ def build_report(data, mode: str, slot_id=None, query=None, level_group="全部"
             return f"{SLOT_NAMES.get(slot_id, '未知部位')} 暂无星蕴升级"
         lines = [f"{SLOT_NAMES.get(slot_id, '未知部位')} 星蕴升级："]
         for rule in rules:
+            group = rule.get("group")
+            if group:
+                lines.append(f"[组别 {group}]")
             materials_line = []
             for material in rule["materials"]:
                 if material["item_id"] is not None:
                     material_name = _resolve_material_name(data, material["item_id"])
                     suffix = f" ({material_name})" if material_name else ""
-                    materials_line.append(f"道具ID:{material['item_id']}{suffix}")
+                    materials_line.append(f"{material['count']}x 道具ID:{material['item_id']}{suffix}")
             lines.append("- 材料：" + "，".join(materials_line))
             if rule["options"]:
                 option_texts = []
@@ -843,6 +871,12 @@ class QueryApp(tk.Tk):
             self.slot_combo = ttk.Combobox(self.control_frame, textvariable=self.slot_var, state="readonly", width=10)
             self.slot_combo["values"] = list(SLOT_NAMES.values())
             self.slot_combo.pack(side="left", padx=(6, 10))
+            level_groups = self.data.get("level_groups") or ["全部"]
+            ttk.Label(self.control_frame, text="等级：").pack(side="left")
+            self.level_var = tk.StringVar(value=level_groups[0])
+            self.level_combo = ttk.Combobox(self.control_frame, textvariable=self.level_var, state="readonly", width=8)
+            self.level_combo["values"] = level_groups
+            self.level_combo.pack(side="left", padx=(6, 10))
             ttk.Button(self.control_frame, text="查询", command=self._run_query).pack(side="left")
         elif mode == "item":
             ttk.Label(self.control_frame, text="道具ID/名称：").pack(side="left")
@@ -870,12 +904,15 @@ class QueryApp(tk.Tk):
         mode = MODE_KEY_BY_LABEL.get(mode_label, "slot")
         slot_id = None
         query = None
+        level_group = "全部"
         if mode in {"slot", "xingyun"}:
             slot_name = self.slot_var.get()
             slot_id = SLOT_NAME_TO_ID.get(slot_name, 0)
+        if mode == "slot" and getattr(self, "level_var", None) is not None:
+            level_group = self.level_var.get()
         if mode in {"item", "star"}:
             query = self.query_var.get()
-        report = build_report(self.data, mode, slot_id=slot_id, query=query)
+        report = build_report(self.data, mode, slot_id=slot_id, query=query, level_group=level_group)
         self.result_text.delete("1.0", tk.END)
         self.result_text.insert(tk.END, report)
 
