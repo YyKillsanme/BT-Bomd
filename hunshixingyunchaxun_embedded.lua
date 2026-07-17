@@ -61,11 +61,27 @@ local function LoadEmbeddedConfig()
         end
         local content = file:read("*a")
         file:close()
-        local fn = loadstring(content)
-        if fn then
-            return fn()
+        -- 配置文件仅为纯数据表，使用空白沙箱环境加载，
+        -- 避免被篡改的配置文件执行任意代码（如 os.execute / io）。
+        local fn
+        if loadstring then
+            -- Lua 5.1 / LuaJIT：编译后用 setfenv 限制环境
+            fn = loadstring(content, szPath)
+            if fn and setfenv then
+                setfenv(fn, {})
+            end
+        elseif load then
+            -- Lua 5.2+：指定文本模式与空环境
+            fn = load(content, szPath, "t", {})
         end
-        return nil
+        if not fn then
+            return nil
+        end
+        local ok, result = pcall(fn)
+        if not ok then
+            return nil
+        end
+        return result
     end
 
     tbStoneConfig = dofile_safe(CONFIG_OUTPUT_PATH .. "config_stone.lua")
