@@ -217,6 +217,125 @@ def _find_tab_by_content(folder: Path, config_type: str):
     return None
 
 
+def _coerce_int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _build_soulstone(entry: dict, source_table: str) -> dict:
+    item_id = _coerce_int(entry.get("TemplateId") or 0)
+    slot_list = []
+    for slot_id, slot_key in SLOT_KEYS.items():
+        if _coerce_int(entry.get(slot_key, 0)) > 0:
+            slot_list.append(slot_id)
+    return {
+        "id": item_id,
+        "name": entry.get("Name") or f"魂石{item_id}",
+        "item_type": "魂石",
+        "source_table": source_table,
+        "slots": slot_list,
+        "slot_names": [SLOT_NAMES[slot_id] for slot_id in slot_list],
+        "fight_power": _coerce_int(entry.get("FightPower")),
+        "level_group": infer_level_group(str(entry.get("Name", ""))),
+        "raw": entry,
+    }
+
+
+def _build_star_soul(entry: dict, source_table: str) -> dict:
+    item_id = _coerce_int(entry.get("TemplateId") or 0)
+    materials = []
+    for key in ["Material1", "Material2", "Material3", "Material4", "Material5", "Material6"]:
+        value = entry.get(key, "")
+        if not value:
+            continue
+        if isinstance(value, str):
+            count, item = parse_material(value)
+            if count is not None and item is not None:
+                materials.append({"count": count, "item_id": item, "display": f"x{count} 道具ID:{item}"})
+    return {
+        "id": item_id,
+        "name": entry.get("Name") or f"星魂{item_id}",
+        "item_type": "星魂",
+        "source_table": source_table,
+        "materials": materials,
+        "raw": entry,
+    }
+
+
+def _build_xingyun_rule(entry: dict) -> dict:
+    equip_pos = _coerce_int(entry.get("EquipPos") or 0)
+    return {
+        "stone_type": _coerce_int(entry.get("StoneType") or 0),
+        "equip_pos": equip_pos,
+        "equip_name": SLOT_NAMES.get(equip_pos, "未知"),
+        "materials": [
+            {"count": 1, "item_id": entry.get("Material1", "")},
+            {"count": 1, "item_id": entry.get("Material2", "")},
+        ],
+        "options": [
+            entry.get("MaterialOpt1"),
+            entry.get("MaterialOpt2"),
+            entry.get("MaterialOpt3"),
+        ],
+    }
+
+
+def _default_extension_fields() -> list:
+    return [
+        {"key": "drop_location", "label": "产出位置", "enabled": False},
+        {"key": "drop_rate", "label": "掉率", "enabled": False},
+        {"key": "notes", "label": "备注", "enabled": False},
+    ]
+
+
+def _compute_level_groups(soulstones: dict) -> list:
+    level_groups = ["全部"]
+    groups = sorted({item["level_group"] for item in soulstones.values() if item.get("level_group") and item["level_group"] != "其他"})
+    for group in LEVEL_GROUP_ORDER:
+        if group in groups and group not in level_groups:
+            level_groups.append(group)
+    if any(item["level_group"] == "其他" for item in soulstones.values()):
+        level_groups.append("其他")
+    return level_groups
+
+
+def _assemble_data(stone_entries, star_entries, xingyun_entries, source_tables: dict) -> dict:
+    soulstones = {}
+    for entry in stone_entries:
+        if not isinstance(entry, dict):
+            continue
+        item = _build_soulstone(entry, source_tables.get("stone", ""))
+        if not item["id"]:
+            continue
+        soulstones[item["id"]] = item
+
+    star_souls = {}
+    for entry in star_entries:
+        if not isinstance(entry, dict):
+            continue
+        item = _build_star_soul(entry, source_tables.get("star", ""))
+        if not item["id"]:
+            continue
+        star_souls[item["id"]] = item
+
+    xingyun_rules = []
+    for entry in xingyun_entries:
+        if not isinstance(entry, dict):
+            continue
+        xingyun_rules.append(_build_xingyun_rule(entry))
+
+    return {
+        "soulstones": soulstones,
+        "star_souls": star_souls,
+        "xingyun_rules": xingyun_rules,
+        "extensions": {},
+        "extension_fields": _default_extension_fields(),
+        "level_groups": _compute_level_groups(soulstones),
+    }
+
+
 def load_from_tab_folder(folder: Path):
     """直接从包含 .tab 的目录构建 data 结构，优先寻找标准表名或者根据表头匹配。"""
     folder = Path(folder)
@@ -258,123 +377,14 @@ def load_from_tab_folder(folder: Path):
             entry = {k: v for k, v in r.items()}
             xingyun_entries.append(entry)
 
-    # Reuse existing assembly logic from load_data
-    soulstones = {}
-    for entry in stone_entries:
-        if not isinstance(entry, dict):
-            continue
-        try:
-            item_id = int(entry.get("TemplateId") or 0)
-        except Exception:
-            item_id = 0
-        if not item_id:
-            continue
-        level_group = infer_level_group(str(entry.get("Name", "")))
-        slot_list = []
-        for slot_id, slot_key in SLOT_KEYS.items():
-            try:
-                value = entry.get(slot_key, 0)
-                if value and int(value) > 0:
-                    slot_list.append(slot_id)
-            except Exception:
-                continue
-        soulstones[item_id] = {
-            "id": item_id,
-            "name": entry.get("Name") or f"魂石{item_id}",
-            "item_type": "魂石",
-            "source_table": stone_tab.name if stone_tab else "",
-            "slots": slot_list,
-            "slot_names": [SLOT_NAMES[slot_id] for slot_id in slot_list],
-            "fight_power": int(entry.get("FightPower") or 0) if entry.get("FightPower") is not None else 0,
-            "level_group": level_group,
-            "raw": entry,
-        }
-
-    star_souls = {}
-    for entry in star_entries:
-        if not isinstance(entry, dict):
-            continue
-        try:
-            item_id = int(entry.get("TemplateId") or 0)
-        except Exception:
-            item_id = 0
-        if not item_id:
-            continue
-        materials = []
-        for key in ["Material1", "Material2", "Material3", "Material4", "Material5", "Material6"]:
-            value = entry.get(key, "")
-            if not value:
-                continue
-            if isinstance(value, str):
-                count, item = parse_material(value)
-                if count is not None and item is not None:
-                    materials.append({"count": count, "item_id": item, "display": f"x{count} 道具ID:{item}"})
-        star_souls[item_id] = {
-            "id": item_id,
-            "name": entry.get("Name") or f"星魂{item_id}",
-            "item_type": "星魂",
-            "source_table": star_tab.name if star_tab else "",
-            "materials": materials,
-            "raw": entry,
-        }
-
-    xingyun_rules = []
-    for entry in xingyun_entries:
-        if not isinstance(entry, dict):
-            continue
-        try:
-            stone_type = int(entry.get("StoneType") or 0)
-        except Exception:
-            stone_type = 0
-        try:
-            equip_pos = int(entry.get("EquipPos") or 0)
-        except Exception:
-            equip_pos = 0
-        xingyun_rules.append({
-            "stone_type": stone_type,
-            "equip_pos": equip_pos,
-            "equip_name": SLOT_NAMES.get(equip_pos, "未知"),
-            "materials": [
-                {"count": 1, "item_id": entry.get("Material1", "")},
-                {"count": 1, "item_id": entry.get("Material2", "")},
-            ],
-            "options": [
-                entry.get("MaterialOpt1"),
-                entry.get("MaterialOpt2"),
-                entry.get("MaterialOpt3"),
-            ],
-        })
-
-    extensions = {}
-    extension_fields = [
-        {"key": "drop_location", "label": "产出位置", "enabled": False},
-        {"key": "drop_rate", "label": "掉率", "enabled": False},
-        {"key": "notes", "label": "备注", "enabled": False},
-    ]
-
-    level_groups = ["全部"]
-    groups = sorted({item["level_group"] for item in soulstones.values() if item.get("level_group") and item["level_group"] != "其他"})
-    for group in LEVEL_GROUP_ORDER:
-        if group in groups and group not in level_groups:
-            level_groups.append(group)
-    if any(item["level_group"] == "其他" for item in soulstones.values()):
-        level_groups.append("其他")
-
-    source_files = {
+    source_tables = {
         "stone": stone_tab.name if stone_tab else "",
         "star": star_tab.name if star_tab else "",
         "xingyun": xingyun_tab.name if xingyun_tab else "",
     }
-
-    return {
-        "soulstones": soulstones,
-        "star_souls": star_souls,
-        "xingyun_rules": xingyun_rules,
-        "extensions": extensions,
-        "extension_fields": extension_fields,
-        "level_groups": level_groups,
-        "source_files": source_files,
-    }
+    data = _assemble_data(stone_entries, star_entries, xingyun_entries, source_tables)
+    data["source_files"] = source_tables
+    return data
 
 
 def _load_table_entries(path: Path):
@@ -428,82 +438,15 @@ def load_data(config_files: dict = None):
             elif config_type == "xingyun":
                 xingyun_entries.append(entry)
 
-    soulstones = {}
-    for entry in stone_entries:
-        if not isinstance(entry, dict):
-            continue
-        item_id = entry.get("TemplateId") or 0
-        if not item_id:
-            continue
-        level_group = infer_level_group(str(entry.get("Name", "")))
-        slot_list = []
-        for slot_id, slot_key in SLOT_KEYS.items():
-            value = entry.get(slot_key, 0)
-            if value and int(value) > 0:
-                slot_list.append(slot_id)
-        soulstones[item_id] = {
-            "id": item_id,
-            "name": entry.get("Name") or f"魂石{item_id}",
-            "item_type": "魂石",
-            "source_table": Path(config_files.get("stone", "config_stone.lua")).name,
-            "slots": slot_list,
-            "slot_names": [SLOT_NAMES[slot_id] for slot_id in slot_list],
-            "fight_power": entry.get("FightPower", 0),
-            "level_group": level_group,
-            "raw": entry,
-        }
-
-    star_souls = {}
-    for entry in star_entries:
-        if not isinstance(entry, dict):
-            continue
-        item_id = entry.get("TemplateId") or 0
-        if not item_id:
-            continue
-        materials = []
-        for key in ["Material1", "Material2", "Material3", "Material4", "Material5", "Material6"]:
-            value = entry.get(key, "")
-            if not value:
-                continue
-            if isinstance(value, str):
-                count, item = parse_material(value)
-                if count is not None and item is not None:
-                    materials.append({"count": count, "item_id": item, "display": f"x{count} 道具ID:{item}"})
-        star_souls[item_id] = {
-            "id": item_id,
-            "name": entry.get("Name") or f"星魂{item_id}",
-            "item_type": "星魂",
-            "source_table": "StarStoneMaterial",
-            "materials": materials,
-            "raw": entry,
-        }
-
-    xingyun_rules = []
-    for entry in xingyun_entries:
-        if not isinstance(entry, dict):
-            continue
-        xingyun_rules.append({
-            "stone_type": entry.get("StoneType", 0),
-            "equip_pos": entry.get("EquipPos", 0),
-            "equip_name": SLOT_NAMES.get(entry.get("EquipPos", 0), "未知"),
-            "materials": [
-                {"count": 1, "item_id": entry.get("Material1", "")},
-                {"count": 1, "item_id": entry.get("Material2", "")},
-            ],
-            "options": [
-                entry.get("MaterialOpt1"),
-                entry.get("MaterialOpt2"),
-                entry.get("MaterialOpt3"),
-            ],
-        })
+    source_tables = {
+        "stone": Path(config_files.get("stone", "config_stone.lua")).name,
+        "star": "StarStoneMaterial",
+    }
+    data = _assemble_data(stone_entries, star_entries, xingyun_entries, source_tables)
+    soulstones = data["soulstones"]
+    star_souls = data["star_souls"]
 
     extensions = {}
-    extension_fields = [
-        {"key": "drop_location", "label": "产出位置", "enabled": False},
-        {"key": "drop_rate", "label": "掉率", "enabled": False},
-        {"key": "notes", "label": "备注", "enabled": False},
-    ]
-
     if extension_path.exists():
         try:
             import json
@@ -511,6 +454,7 @@ def load_data(config_files: dict = None):
                 extensions = json.load(handle)
         except Exception:
             extensions = {}
+    data["extensions"] = extensions
 
     for item in soulstones.values():
         item.setdefault("extensions", {})
@@ -520,22 +464,7 @@ def load_data(config_files: dict = None):
         item.setdefault("extensions", {})
         item["extensions"].update(extensions.get("star_souls", {}).get(str(item["id"]), {}))
 
-    level_groups = ["全部"]
-    groups = sorted({item["level_group"] for item in soulstones.values() if item.get("level_group") and item["level_group"] != "其他"})
-    for group in LEVEL_GROUP_ORDER:
-        if group in groups and group not in level_groups:
-            level_groups.append(group)
-    if any(item["level_group"] == "其他" for item in soulstones.values()):
-        level_groups.append("其他")
-
-    return {
-        "soulstones": soulstones,
-        "star_souls": star_souls,
-        "xingyun_rules": xingyun_rules,
-        "extensions": extensions,
-        "extension_fields": extension_fields,
-        "level_groups": level_groups,
-    }
+    return data
 
 
 def parse_material(material: str):
@@ -573,6 +502,28 @@ def _resolve_material_name(data: dict, item_id):
     if item_id in data.get("star_souls", {}):
         return data["star_souls"][item_id].get("name")
     return None
+
+
+def _name_suffix(data: dict, item_id) -> str:
+    name = _resolve_material_name(data, item_id)
+    return f" ({name})" if name else ""
+
+
+def _format_material_lines(data: dict, materials) -> list:
+    lines = []
+    for material in materials:
+        lines.append(f"- {material['count']}x 道具ID:{material['item_id']}{_name_suffix(data, material['item_id'])}")
+    return lines
+
+
+def _format_extension_lines(item: dict) -> list:
+    ext = item.get("extensions", {})
+    if not ext:
+        return []
+    lines = ["扩展信息："]
+    for key, value in ext.items():
+        lines.append(f"- {key}: {value}")
+    return lines
 
 
 def query_by_slot(data, slot_id: int, level_group: str = "全部"):
@@ -662,15 +613,8 @@ def build_report(data, mode: str, slot_id=None, query=None, level_group="全部"
             lines.append(f"战力: {item.get('fight_power', 0)}")
         else:
             lines.append("升级材料：")
-            for material in item["materials"]:
-                material_name = _resolve_material_name(data, material["item_id"])
-                suffix = f" ({material_name})" if material_name else ""
-                lines.append(f"- {material['count']}x 道具ID:{material['item_id']}{suffix}")
-        ext = item.get("extensions", {})
-        if ext:
-            lines.append("扩展信息：")
-            for key, value in ext.items():
-                lines.append(f"- {key}: {value}")
+            lines.extend(_format_material_lines(data, item["materials"]))
+        lines.extend(_format_extension_lines(item))
         return "\n".join(lines)
 
     if mode == "star":
@@ -687,15 +631,8 @@ def build_report(data, mode: str, slot_id=None, query=None, level_group="全部"
             f"配置表: {item.get('source_table', 'StarStoneMaterial')}",
             "升级材料：",
         ]
-        for material in item["materials"]:
-            material_name = _resolve_material_name(data, material["item_id"])
-            suffix = f" ({material_name})" if material_name else ""
-            lines.append(f"- {material['count']}x 道具ID:{material['item_id']}{suffix}")
-        ext = item.get("extensions", {})
-        if ext:
-            lines.append("扩展信息：")
-            for key, value in ext.items():
-                lines.append(f"- {key}: {value}")
+        lines.extend(_format_material_lines(data, item["materials"]))
+        lines.extend(_format_extension_lines(item))
         return "\n".join(lines)
 
     if mode == "xingyun":
@@ -709,18 +646,14 @@ def build_report(data, mode: str, slot_id=None, query=None, level_group="全部"
             materials_line = []
             for material in rule["materials"]:
                 if material["item_id"] is not None:
-                    material_name = _resolve_material_name(data, material["item_id"])
-                    suffix = f" ({material_name})" if material_name else ""
-                    materials_line.append(f"道具ID:{material['item_id']}{suffix}")
+                    materials_line.append(f"道具ID:{material['item_id']}{_name_suffix(data, material['item_id'])}")
             lines.append("- 材料：" + "，".join(materials_line))
             if rule["options"]:
                 option_texts = []
                 for item in rule["options"]:
                     if item in [None, 0]:
                         continue
-                    option_name = _resolve_material_name(data, item)
-                    suffix = f" ({option_name})" if option_name else ""
-                    option_texts.append(f"{item}{suffix}")
+                    option_texts.append(f"{item}{_name_suffix(data, item)}")
                 lines.append("- 可选项：" + "，".join(option_texts))
         return "\n".join(lines)
 
